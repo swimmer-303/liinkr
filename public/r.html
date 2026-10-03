@@ -3,28 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="robots" content="noindex">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+  <link rel="modulepreload" href="/config.js?v=2">
   <link rel="icon" href="/favicon.ico" sizes="any">
-  <title>redirecting...</title>
+  <title>one sec...</title>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: grid;
+      place-items: center;
+      font: 15px/1.4 -apple-system, system-ui, sans-serif;
+      color: #8a8983;
+    }
+    #slow { opacity: 0; transition: opacity .3s; text-align: center; padding: 0 16px; }
+    #slow.on { opacity: 1; }
+    #slow a { color: inherit; }
+  </style>
 </head>
 <body>
+  <p id="slow">taking you there&hellip;</p>
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-    import { firebaseConfig } from "/config.js";
-
-    const FALLBACK = "https://spencerhedges.com/fwd/";
+    import { firebaseConfig, FALLBACK, FIRESTORE_REST, DOCS_PATH } from "/config.js?v=2";
 
     // path is like /abc123 , grab the first chunk after the slash
-    const code = location.pathname.replace(/^\/+/, "").split("/")[0];
+    let code = "";
+    try { code = decodeURIComponent(location.pathname.replace(/^\/+/, "").split("/")[0]); } catch (e) {}
 
     function bail() { location.replace(FALLBACK); }
 
-    // firestore-ish random id for the hit doc (we cant get an auto id back from a beacon)
-    function hitId() {
+    // only show the "taking you there" text if things are being slow
+    const slow = setTimeout(() => document.getElementById("slow").classList.add("on"), 1200);
+
+    function randId(n) {
       const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+      const buf = crypto.getRandomValues(new Uint8Array(n));
       let out = "";
-      for (let i = 0; i < 20; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      for (const b of buf) out += chars[b % chars.length];
       return out;
+    }
+
+    // one plain GET against the firestore REST api. way lighter than loading the
+    // sdk (~400kb) just to read a single doc
+    async function lookup(c) {
+      const res = await fetch(FIRESTORE_REST + "/links/" + encodeURIComponent(c) +
+        "?key=" + firebaseConfig.apiKey +
+        "&mask.fieldPaths=url&mask.fieldPaths=disabled&mask.fieldPaths=expires");
+      if (!res.ok) return null;
+      const f = (await res.json()).fields || {};
+      return {
+        code: c,
+        url: f.url ? f.url.stringValue : "",
+        off: !!(f.disabled && f.disabled.booleanValue),
+        expires: f.expires && f.expires.timestampValue ? Date.parse(f.expires.timestampValue) : 0
+      };
     }
 
     // sticky visitor id so we can tell unique people apart from raw clicks.
@@ -34,11 +67,11 @@
       try {
         let v = localStorage.getItem("liinkr_vid");
         if (v) return { vid: v, fresh: false };
-        v = hitId();
+        v = randId(20);
         localStorage.setItem("liinkr_vid", v);
         return { vid: v, fresh: true };
       } catch (e) {
-        return { vid: hitId(), fresh: true };
+        return { vid: randId(20), fresh: true };
       }
     }
 
@@ -64,17 +97,15 @@
     // log a click from the visitors browser. uses the firestore REST commit endpoint
     // through sendBeacon so it still goes out even though were about to navigate away.
     // one commit = write the hit event + bump the links click counter.
-    function logHit() {
+    function logHit(c) {
       try {
-        const base = "projects/" + firebaseConfig.projectId + "/databases/(default)/documents";
-        const id = hitId();
         const ua = navigator.userAgent || "";
         const who = visitor();
         const now = new Date();
         const conn = navigator.connection || {};
 
         const data = {
-          code: code,
+          code: c,
           ref:  document.referrer || "",
           ua:   ua,
           lang: navigator.language || "",
@@ -89,25 +120,20 @@
           hr:   now.getHours(),
           dow:  now.getDay(),
           dark: !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches),
-          bot:  navigator.webdriver === true,
+          bot:  navigator.webdriver === true || /bot|crawl|spider|slurp|headless|lighthouse|preview/i.test(ua),
           qs:   (location.search || "").slice(1, 200)
         };
 
-        const body = {
+        const body = JSON.stringify({
           writes: [
             {
-              update: {
-                name: base + "/hits/" + id,
-                fields: toFields(data)
-              },
-              updateTransforms: [
-                { fieldPath: "ts", setToServerValue: "REQUEST_TIME" }
-              ],
+              update: { name: DOCS_PATH + "/hits/" + randId(20), fields: toFields(data) },
+              updateTransforms: [{ fieldPath: "ts", setToServerValue: "REQUEST_TIME" }],
               currentDocument: { exists: false }
             },
             {
               transform: {
-                document: base + "/links/" + code,
+                document: DOCS_PATH + "/links/" + c,
                 fieldTransforms: [
                   { fieldPath: "clicks", increment: { integerValue: "1" } },
                   { fieldPath: "lastHit", setToServerValue: "REQUEST_TIME" }
@@ -115,34 +141,44 @@
               }
             }
           ]
-        };
+        });
 
-        const url = "https://firestore.googleapis.com/v1/" + base + ":commit?key=" + firebaseConfig.apiKey;
-        const blob = new Blob([JSON.stringify(body)], { type: "application/json" });
-
-        if (!(navigator.sendBeacon && navigator.sendBeacon(url, blob))) {
-          // older browser / beacon refused — fall back to a keepalive fetch
-          fetch(url, { method: "POST", body: blob, keepalive: true }).catch(() => {});
-        }
+        // sent as a plain string (text/plain) on purpose. that keeps it a "simple"
+        // cors request with no preflight, which beacons are a lot happier with.
+        // firestore doesnt care about the content type, it parses the json anyway.
+        const url = FIRESTORE_REST + ":commit?key=" + firebaseConfig.apiKey;
+        let sent = false;
+        try { sent = navigator.sendBeacon && navigator.sendBeacon(url, body); } catch (e) {}
+        if (!sent) fetch(url, { method: "POST", body, keepalive: true }).catch(() => {});
       } catch (e) {
         // analytics should never block the redirect
       }
     }
 
-    if (!code) {
-      bail();
-    } else {
-      const db = getFirestore(initializeApp(firebaseConfig));
-      getDoc(doc(db, "links", code)).then((snap) => {
-        const data = snap.exists() ? snap.data() : null;
-        if (data && data.url) {
-          logHit();
-          location.replace(data.url);
-        } else {
-          bail();
-        }
-      }).catch(() => bail());
+    function go(link) {
+      if (!link || !link.url) return bail();
+      if (link.off) return bail();
+      if (link.expires && link.expires < Date.now()) return bail();
+
+      // only ever bounce to real web urls, never javascript: or data: or whatever
+      let dest;
+      try { dest = new URL(link.url); } catch (e) { return bail(); }
+      if (dest.protocol !== "https:" && dest.protocol !== "http:") return bail();
+
+      logHit(link.code);
+      clearTimeout(slow);
+      location.replace(dest.href);
     }
+
+    async function run() {
+      if (!code) return bail();
+      let link = await lookup(code);
+      // custom slugs are always saved lowercase, so /MyThing should still find /mything
+      if (!link && code !== code.toLowerCase()) link = await lookup(code.toLowerCase());
+      go(link);
+    }
+
+    run().catch(bail);
   </script>
 </body>
 </html>

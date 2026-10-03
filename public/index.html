@@ -4,51 +4,137 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)">
   <title>liinkr</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/style.css">
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+  <script>
+    // set the theme before anything paints so theres no flash
+    try { var t = localStorage.getItem("liinkr_theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/style.css?v=2">
 </head>
 <body>
-  <main id="app">
-    <!-- signed out -->
-    <section id="signin" hidden>
-      <h1>liinkr</h1>
-      <p>gotta sign in first</p>
-      <button id="signinBtn">sign in with google</button>
-    </section>
+  <div id="boot" class="boot" aria-label="loading"><span class="spin"></span></div>
 
-    <!-- wrong account -->
-    <section id="nope" hidden>
-      <p>nope, this isnt your account.</p>
-      <button id="signoutBtn2">sign out</button>
-    </section>
+  <!-- signed out -->
+  <section id="signin" class="gate" hidden>
+    <div class="gate-card">
+      <div class="brand big"><span class="logo" aria-hidden="true"></span>liinkr</div>
+      <p class="muted">short links, click stats, all mine.</p>
+      <button id="signinBtn" class="btn primary wide">sign in with google</button>
+    </div>
+  </section>
 
-    <!-- signed in -->
-    <section id="main" hidden>
-      <div class="top">
-        <h1>liinkr</h1>
-        <div class="topbtns">
-          <button id="dashBtn">dashboard</button>
-          <button id="signoutBtn">sign out</button>
+  <!-- wrong account -->
+  <section id="nope" class="gate" hidden>
+    <div class="gate-card">
+      <div class="brand big"><span class="logo" aria-hidden="true"></span>liinkr</div>
+      <p>nope, <b id="nopeWho">that</b> isnt the right account.</p>
+      <button id="signoutBtn2" class="btn wide">sign out</button>
+    </div>
+  </section>
+
+  <!-- signed in -->
+  <div id="main" hidden>
+    <header class="top">
+      <div class="top-in">
+        <a class="brand" href="#links"><span class="logo" aria-hidden="true"></span>liinkr</a>
+        <nav class="tabs" aria-label="views">
+          <a href="#links" data-view="links">links</a>
+          <a href="#stats" data-view="stats">stats</a>
+        </nav>
+        <div class="top-right">
+          <span id="live" class="live" title="connecting..."><i></i><span>live</span></span>
+          <button id="themeBtn" class="icon-btn" type="button" aria-label="switch theme"></button>
+          <button id="meBtn" class="me" type="button" aria-label="sign out"></button>
         </div>
       </div>
+    </header>
 
-      <section id="dash" hidden></section>
+    <main class="wrap">
+      <section id="view-links">
+        <form id="newLink" class="card maker" autocomplete="off">
+          <div class="maker-row">
+            <label class="field url-field">
+              <span class="sr">long url</span>
+              <span class="field-icon" data-icon="link"></span>
+              <input id="url" type="text" inputmode="url" placeholder="paste a long url" spellcheck="false" autocapitalize="off" required>
+            </label>
+            <button class="btn primary" type="submit" id="makeBtn">shorten</button>
+          </div>
+          <div class="maker-opts">
+            <label class="field slug-field">
+              <span class="host" id="host"></span>
+              <input id="slug" type="text" placeholder="custom-slug" maxlength="64" spellcheck="false" autocapitalize="off" aria-label="custom slug (optional)">
+            </label>
+            <span id="slugState" class="slug-state" aria-live="polite"></span>
+            <details class="more">
+              <summary>note + expiry</summary>
+              <div class="more-in">
+                <label class="field"><span class="sr">note</span><input id="note" type="text" placeholder="note to self (optional)" maxlength="140"></label>
+                <label class="field date-field"><span>expires</span><input id="expires" type="date"></label>
+              </div>
+            </details>
+          </div>
+          <p id="dupe" class="dupe" hidden></p>
+        </form>
 
-      <form id="newLink">
-        <input id="url" type="url" placeholder="https://long-url-goes-here.com/whatever" required>
-        <input id="slug" type="text" placeholder="custom slug (optional)" autocapitalize="off" autocomplete="off" spellcheck="false">
-        <button type="submit">make it</button>
-      </form>
-      <p id="msg"></p>
+        <div id="made" class="card made" hidden></div>
 
-      <ul id="links"></ul>
-    </section>
-  </main>
+        <div class="list-tools">
+          <label class="field search">
+            <span class="field-icon" data-icon="search"></span>
+            <input id="search" type="search" placeholder="search links" aria-label="search links">
+            <kbd>/</kbd>
+          </label>
+          <select id="sort" aria-label="sort links">
+            <option value="new">newest</option>
+            <option value="clicks">most clicks</option>
+            <option value="trending">trending (14d)</option>
+            <option value="recent">recently clicked</option>
+            <option value="az">a to z</option>
+          </select>
+        </div>
+        <p id="count" class="count muted"></p>
 
-  <script type="module" src="/app.js"></script>
+        <ul id="links" class="links"></ul>
+        <div id="empty" class="empty" hidden></div>
+      </section>
+
+      <section id="view-stats" hidden>
+        <div id="statsTools" class="stats-tools"></div>
+        <div id="statsBody" class="stats"></div>
+        <p id="statsFoot" class="foot muted"></p>
+      </section>
+
+      <footer class="foot muted" id="foot">
+        <span><kbd>/</kbd> search</span>
+        <span><kbd>n</kbd> new link</span>
+        <span><kbd>s</kbd> stats</span>
+        <span><kbd>l</kbd> links</span>
+        <span>or just paste a url anywhere</span>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="qrDialog" class="qr-dialog">
+    <form method="dialog" class="qr-close"><button class="icon-btn" aria-label="close" data-icon="x"></button></form>
+    <div id="qrBox" class="qr-box"></div>
+    <p id="qrUrl" class="qr-url"></p>
+    <div class="qr-acts">
+      <button id="qrPng" class="btn" type="button">download png</button>
+      <button id="qrSvg" class="btn" type="button">download svg</button>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script type="module" src="/app.js?v=2"></script>
 </body>
 </html>
